@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "minSdkVersion": "0.48.0",
+  "minSdkVersion": "0.103.0",
   "providerId": "Kimi",
   "displayName": "Kimi",
   "meta": {
-    "version": "1.4.0",
+    "version": "1.5.0",
     "author": "UsageMonitor",
     "description": "Query Kimi membership usage (total / 5h / 7d windows, Chat/Code split, booster wallet, daily credit usage)"
   },
@@ -16,16 +16,30 @@
     "availableSlicerFields": [ "model_name", "channel", "request_status" ]
   },
   "loginConfig": {
-    "loginUrl": "https://www.kimi.com/membership/subscription?tab=quota",
+    "loginUrl": "https://www.kimi.com/settings/subscription?tab=quota",
     "cookieDomainFilters": [ "kimi.com", "www.kimi.com" ],
     "loginTimeout": "00:03:00",
     "uiButtonText": "i18n:plugin.Kimi.login.button",
-    "validateUrl": "https://www.kimi.com/membership/subscription?tab=quota",
+    "validateUrl": "https://www.kimi.com/settings/subscription?tab=quota",
     "requiredCookieDomain": "kimi.com",
     "loginUrlKeywords": [ "login", "signin", "sign-in", "passport" ],
     "loginSuccessHost": "www.kimi.com",
-    "loggedInPathKeywords": [ "/membership", "/code", "/chat" ],
+    "loggedInPathKeywords": [ "/membership", "/settings", "/code", "/chat" ],
     "localStorageTokens": { "AccessToken": "access_token", "RefreshToken": "refresh_token" },
+    // 令牌静默续期（2026-12-09 现场实测两轮）：接口令牌 15 分钟过期，刷新令牌 90 天有效。
+    // 续期只认请求体里的 refresh_token（无 Authorization 头、无 shield/设备头也可过），响应同时返回
+    // 新 accessToken + 新 refreshToken（每次续期都轮换刷新令牌，两枚都必须写回）。
+    // 旧刷新令牌在轮换后仍有效（连续两轮实抓同值 200），并发续期无作废风险。
+    "tokenRefresh": {
+      "url": "https://auth.kimi.com/api/account.gateway.v1.AuthService/RefreshToken",
+      "method": "POST",
+      "headers": {},
+      "bodyTemplate": "{\"refresh_token\": \"{config:RefreshToken}\"}",
+      "responseFields": [
+        { "path": "$.accessToken", "target": "AccessToken" },
+        { "path": "$.refreshToken", "target": "RefreshToken" }
+      ]
+    },
     "supportsHeadlessLogin": true
   },
   "configFields": [
@@ -38,8 +52,8 @@
     { "matchKeywords": [], "message": "i18n:plugin.Kimi.guidance.fallback" }
   ],
   "usageUrls": {
-    "zh-CN": "https://www.kimi.com/membership/subscription?tab=quota",
-    "en-US": "https://www.kimi.com/membership/subscription?tab=quota"
+    "zh-CN": "https://www.kimi.com/settings/subscription?tab=quota",
+    "en-US": "https://www.kimi.com/settings/subscription?tab=quota"
   },
   "fetch": {
     "endpoints": [
@@ -62,7 +76,26 @@
           { "path": "$.ratelimitCode7d.resetTime", "target": "weekly_reset_at", "transform": "parseDateTime" },
           { "path": "$.boosterWallets[0].moneyLeft.priceInCents", "target": "balance_amount", "transform": "centsToUnit" },
           { "path": "$.boosterWallets[0].moneyTotal.priceInCents", "target": "booster_total_amount", "transform": "centsToUnit" },
-          { "path": "$.boosterWallets[0].monthlyUsed.priceInCents", "target": "monthly_cost", "transform": "centsToUnit" }
+          { "path": "$.boosterWallets[0].monthlyUsed.priceInCents", "target": "monthly_cost", "transform": "centsToUnit" },
+          // 11-30 拍板：月周期起复用现成"周期起"标准字段；周期止（实测 12-22）与订阅到期（12-19）语义不同，
+          // 不共用 quota_period_end_at，改记额度行到期列（见下 arrays）。
+          { "path": "$.boosterWallets[0].monthlyCycleStart", "target": "quota_period_start_at", "transform": "toIso8601Utc" }
+        ],
+        "arrays": [
+          {
+            // 11-30 拍板：加油包钱包按额度包落额度行表（与 Qoder/WorkBuddy 资源包同款），一行一钱包、
+            // 多钱包按数组序落行；类型记 purchase（金额制充值包），周期止记 expires_at。
+            "itemsPath": "$.boosterWallets",
+            "mode": "objects",
+            "target": "quota_rows",
+            "itemFields": [
+              { "literalValue": "purchase", "target": "quota_type" },
+              { "path": "$.monthlyCycleEnd", "target": "expires_at", "transform": "toIso8601Utc" },
+              { "path": "$.moneyTotal.priceInCents", "target": "limit", "transform": "centsToUnit" },
+              { "path": "$.monthlyUsed.priceInCents", "target": "used", "transform": "centsToUnit" },
+              { "path": "$.moneyLeft.priceInCents", "target": "remaining", "transform": "centsToUnit" }
+            ]
+          }
         ]
       },
       {
@@ -80,7 +113,28 @@
         ]
       },
       {
+        "urlMatch": "GetUsages",
+        "mode": "http",
+        "method": "POST",
+        "urlTemplate": "https://www.kimi.com/apiv2/kimi.gateway.billing.v1.BillingService/GetUsages",
+        "headers": {
+          "Authorization": "Bearer {config:AccessToken}",
+          "connect-protocol-version": "1"
+        },
+        "bodyTemplate": "{\"scope\":[\"FEATURE_CODING\"]}",
+        "fields": [
+          // usages[0].detail = 周窗口（7 天滚动）总量/已用/剩余；limits[0]（window 300 分钟）= 5h 频限，接口无 used → computed subtract 补齐
+          { "path": "$.usages[0].detail.limit", "target": "weekly_credit_total", "transform": "parseNumber" },
+          { "path": "$.usages[0].detail.used", "target": "weekly_credit_used", "transform": "parseNumber" },
+          { "path": "$.usages[0].detail.remaining", "target": "weekly_credit_remaining", "transform": "parseNumber" },
+          { "path": "$.usages[0].limits[0].detail.limit", "target": "five_hour_credit_total", "transform": "parseNumber" },
+          { "path": "$.usages[0].limits[0].detail.remaining", "target": "five_hour_credit_remaining", "transform": "parseNumber" }
+        ]
+      },
+      {
         "urlMatch": "ListBalanceActions",
+        // 同网址按 filter 有两套请求体（订阅额度 / 加油包），响应按 responseKey 分键存放，避免互相覆盖。
+        "responseKey": "ListBalanceActions",
         "mode": "http",
         "method": "POST",
         "urlTemplate": "https://www.kimi.com/apiv2/kimi.gateway.membership.v2.MembershipService/ListBalanceActions",
@@ -111,22 +165,62 @@
               { "path": "$.items[0].amountRatio", "target": "used_percent", "transform": "parsePercent" }
             ]
           },
-          // req-新迷你堆叠柱状图：按 feature (channel) × day 透视 amountRatio，产物键 mini_series_group:km.daily.credit_*
+          // 新迷你堆叠柱状图：按 feature × day 透视 amountRatio，产物键 mini_series_group:km.daily.credit_*
           // App 层 ProviderUsageViewModel.ExtractMiniSeriesFromExtra 识别该组并合并为堆叠多序列缓存。
           // valueField.Target 写为 "_" 前缀（私有内部键，不参与卡片图表或字段白名单），避免与卡片 daily_credit_percent 字段冲突。
           // 注：移除 seriesNames 兜底（避免未出现的 feature 被 0 值占位、误导用户）。API 返回什么 feature 就展示什么。
           // valueField.Target（"_km_stacked_total"）是聚合私有键，不会再作为显示系列名出现。
+          // 系列名取 feature 而不是 title：title 实测恒为「Kimi Code」（订阅 19/19、加油包 122/122 唯一值），
+          // 用它做系列名会把所有记录塌成一个系列。FEATURE_* 原名由数据组的 seriesDisplayNames 映射为友好名。
           {
             "itemsPath": "$.actions",
             "mode": "groupPivot",
-            "seriesNamePath": "$.title",
-            "seriesNameTransform": "takeBeforeColon",
+            "seriesNamePath": "$.feature",
             "op": "sum",
             "bucket": "day",
             "dateField": "timestamp",
             "target": "mini_series_group:km.daily.credit",
             "itemFields": [
               { "path": "$.items[0].amountRatio", "target": "_km_stacked_total", "transform": "parsePercent" }
+            ]
+          }
+        ]
+      },
+      {
+        // 加油包消耗流水：与订阅额度同一网址、另一套 filter（UNIT_CURRENCY / BOOSTER）。
+        // 行内 items[0] 没有 amountRatio，金额在 amountMoney.priceInCents（分）；每页 20 条并带 nextPageToken，
+        // 页面口径最多保留约 1000 条，故沿令牌翻页，命中已保存的 id 即停。
+        "urlMatch": "ListBalanceActionsBooster",
+        "responseKey": "ListBalanceActionsBooster",
+        "mode": "http",
+        "method": "POST",
+        "urlTemplate": "https://www.kimi.com/apiv2/kimi.gateway.membership.v2.MembershipService/ListBalanceActions",
+        "headers": {
+          "Authorization": "Bearer {config:AccessToken}",
+          "connect-protocol-version": "1"
+        },
+        "bodyTemplate": "{\"page_size\":100,\"filter\":{\"unit\":\"UNIT_CURRENCY\",\"balance_types\":[\"BOOSTER\"]}}",
+        "pagination": {
+          "mode": "nextToken",
+          "nextTokenPath": "$.nextPageToken",
+          "tokenParam": "page_token",
+          "itemsProperty": "actions",
+          "stopWhenKnownField": "id",
+          "maxPages": 200,
+          "maxPagesTemplate": "{config:MaxPages}"
+        },
+        "arrays": [
+          {
+            "itemsPath": "$.actions",
+            "mode": "objects",
+            "target": "request_detail",
+            "append": true,
+            "itemFields": [
+              { "path": "$.id", "target": "request_id", "transform": "trim" },
+              { "path": "$.timestamp", "target": "occurred_at", "transform": "trim" },
+              { "path": "$.feature", "target": "channel", "transform": "trim" },
+              { "path": "$.feature", "target": "task_type", "transform": "trim" },
+              { "path": "$.items[0].amountMoney.priceInCents", "target": "cost", "transform": "centsToUnit" }
             ]
           }
         ]
@@ -139,15 +233,10 @@
         "headers": {
           "Authorization": "Bearer {config:AccessToken}"
         },
-        "bodyTemplate": "{\"request_types\":[\"REQUEST_TYPE_SNAPSHOT\",\"REQUEST_TYPE_ERROR_REQUEST\"]}",
-        "pagination": {
-          "mode": "nextToken",
-          "nextTokenPath": "$.nextPageToken",
-          "tokenParam": "page_token",
-          "itemsProperty": "unifiedRequests",
-          "maxPages": 60,
-          "maxPagesTemplate": "{config:MaxPages}"
-        },
+        // 不过滤请求类型：成功消耗行携带的 request_types 枚举不在 SNAPSHOT/ERROR 两类之内，且响应不回显枚举名，
+        // 按已知两类过滤会把成功消耗整批排除（2026-11-11、11-26、11-27 三轮重放实证：两类过滤 100 条成功 0，不过滤同窗含成功行）。
+        // 接口固定返回最新 100 条、无翻页令牌；第三种枚举值未经现网确认前不恢复过滤。
+        "bodyTemplate": "{}",
         "arrays": [
           {
             "itemsPath": "$.unifiedRequests",
@@ -168,13 +257,23 @@
       }
     ],
     "computed": [
+      // five_hour_used_percent：保留 computed constant 0 兜底（whenPresent=five_hour_reset_at && onlyIfAbsent）。
+      // 仅当 endpoint 返回了 resetTime 但未返回 ratio 的边缘场景触发；正常 endpoint 成功时 ratio 与 resetTime 同源
+      // 都会采到，computed 不执行。Harvest 实测 0.2733 与 DB 0 差异是 5h 实际为 4h 窗口的正常重置（harvest_20260914_kimi.md §2.1），
+      // 不是兜底覆盖问题。
       { "target": "five_hour_used_percent", "op": "constant", "value": 0, "whenPresent": "five_hour_reset_at", "onlyIfAbsent": true },
+      // weekly_used_percent 同一条陷阱（2026-10-18 现网重放实证）：ratelimitCode7d 在返回里但 ratio=0 时
+      // protobuf JSON 省略该键 ⇒ 字段为 null，卡片状态行按"没取到值"整段不显示，用户看见 Kimi 只有 5h。
+      // 兜底与 5h 同一口径：有 resetTime（说明这个窗口存在）而 ratio 缺失 ⇒ 真实值是 0%。
+      { "target": "weekly_used_percent", "op": "constant", "value": 0, "whenPresent": "weekly_reset_at", "onlyIfAbsent": true },
       { "target": "chat_used_percent", "op": "subtract", "operands": [ "total_used_percent", "code_used_percent" ], "whenPresent": "total_used_percent" },
       // X-1r/X-2r/X-3r（total_amount）已下线：移除 StackedProgress Upper 常量基数派生；UsageSplit 模板改由插件自行决定上限或隐含 100%。
       { "target": "booster_used_amount", "op": "subtract", "operands": [ "booster_total_amount", "balance_amount" ], "whenPresent": "booster_total_amount" },
       { "target": "total_cost", "op": "coalesce", "operands": [ "booster_used_amount" ], "whenPresent": "booster_used_amount" },
       // X-8 subscription_active 已下线（2026-08-13）：从 computed 段移除。
-      { "target": "today_used_count", "op": "sumRequestDetail", "column": "count", "window": "1d", "aggregate": "day" }
+      { "target": "today_used_count", "op": "sumRequestDetail", "column": "count", "window": "1d", "aggregate": "day" },
+      // 5h 窗口已用 = 总量 - 剩余（GetUsages 的 5h 频限接口不回 used，2026-10-12 窗口积分三件套接入；总量产出后才算）
+      { "target": "five_hour_credit_used", "op": "subtract", "operands": ["five_hour_credit_total", "five_hour_credit_remaining"], "whenPresent": "five_hour_credit_total" }
     ],
     "accountId": { "urlMatch": "GetSubscription", "path": "$.subscription.subscriptionId" }
   },
@@ -357,27 +456,6 @@
       },
       // ===== Curve 类型（snapshot 数据源） =====
       {
-        "chartId": "km.chart.totalUsedTrend",
-        "display": "i18n:plugin.Kimi.chart.totalUsedTrend",
-        "kind": "Curve",
-        "defaultOrder": 8,
-        "slicer": {
-          "mode": "Period",
-          "position": "TopRight",
-          "interaction": "Button",
-          "timeRanges": ["Last7Days", "Last15Days", "Last30Days"],
-          "default": "Last30Days"
-        },
-        "tooltip": { "fields": ["__date__", "total_used_percent"] },
-        "dataGroups": [{
-          "id": "sdk.template.totalUsage",
-          "fields": [
-            { "fieldName": "recorded_at", "role": "Meta" },
-            { "fieldName": "total_used_percent", "role": "Value" }
-          ]
-        }]
-      },
-      {
         "chartId": "km.chart.fiveHourUsedTrend",
         "display": "i18n:plugin.Kimi.chart.fiveHourUsedTrend",
         "kind": "Curve",
@@ -480,6 +558,51 @@
         "chartId": "km.mini.multiRing",
         "display": "i18n:plugin.Kimi.mini.multiRing",
         "kind": "MiniMultiRingChart",
+        "slicer": { "mode": "DataGroup", "interaction": "Scroll", "default": "km.taskbar.5h" },
+        "tooltip": {
+          "fields": [
+            "__provider_name__",
+            "five_hour_used_percent",
+            "weekly_used_percent",
+            "total_used_percent",
+            "today_used_count",
+            "__refresh_countdown__"
+          ]
+        },
+        "colorTiers": { "ref": "global:usage-tier-default" },
+        "dataGroups": [
+          { "id": "km.taskbar.5h", "display": "i18n:plugin.Kimi.group.taskbar5h", "defaultVisible": true, "fields": [ { "fieldName": "five_hour_used_percent", "role": "Value" } ] },
+          { "id": "km.taskbar.weekly", "display": "i18n:plugin.Kimi.group.taskbarWeekly", "defaultVisible": true, "fields": [ { "fieldName": "weekly_used_percent", "role": "Value" } ] },
+          { "id": "km.taskbar.total", "display": "i18n:plugin.Kimi.group.taskbarTotal", "defaultVisible": true, "fields": [ { "fieldName": "total_used_percent", "role": "Value" } ] }
+        ]
+      },
+      // ===== MiniGroupBarChart：5h / 周 / 总用量分组柱状图（与多圆环同数据组，窄任务栏下数字可读性替代） =====
+      {
+        "chartId": "km.mini.groupBars",
+        "display": "i18n:plugin.Kimi.mini.groupBars",
+        "kind": "MiniGroupBarChart",
+        "slicer": { "mode": "DataGroup", "interaction": "Scroll", "default": "km.taskbar.5h" },
+        "tooltip": {
+          "fields": [
+            "__provider_name__",
+            "five_hour_used_percent",
+            "weekly_used_percent",
+            "total_used_percent",
+            "today_used_count",
+            "__refresh_countdown__"
+          ]
+        },
+        "colorTiers": { "ref": "global:usage-tier-default" },
+        "dataGroups": [
+          { "id": "km.taskbar.5h", "display": "i18n:plugin.Kimi.group.taskbar5h", "defaultVisible": true, "fields": [ { "fieldName": "five_hour_used_percent", "role": "Value" } ] },
+          { "id": "km.taskbar.weekly", "display": "i18n:plugin.Kimi.group.taskbarWeekly", "defaultVisible": true, "fields": [ { "fieldName": "weekly_used_percent", "role": "Value" } ] },
+          { "id": "km.taskbar.total", "display": "i18n:plugin.Kimi.group.taskbarTotal", "defaultVisible": true, "fields": [ { "fieldName": "total_used_percent", "role": "Value" } ] }
+        ]
+      },
+      {
+        "chartId": "km.mini.progressBars",
+        "display": "i18n:plugin.Kimi.mini.progressBars",
+        "kind": "MiniMultiProgressBars",
         "slicer": { "mode": "DataGroup", "interaction": "Scroll", "default": "km.taskbar.5h" },
         "tooltip": {
           "fields": [

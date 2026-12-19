@@ -14,7 +14,9 @@
   "plugin.Kimi.chart.creditTrend": "Credit Trend",
   "plugin.Kimi.chart.requestStatusCount": "Request Status Distribution",
   "plugin.Kimi.chart.todayHeatmap": "Today Usage Heatmap",
-  "plugin.Kimi.chart.totalUsedTrend": "Total Usage Trend",
+  "plugin.Kimi.chart.creditHistogramByHour": "Credits by hour",
+  "plugin.Kimi.chart.creditHistogramByWeekday": "Credits by weekday",
+  "plugin.Kimi.chart.creditValueDistribution": "Per-request credits distribution",
   "plugin.Kimi.chart.fiveHourUsedTrend": "5h Usage Trend",
   "plugin.Kimi.chart.weeklyUsedTrend": "Weekly Usage Trend",
 
@@ -38,6 +40,8 @@
 
   "plugin.Kimi.mini.ring": "Usage Ring",
   "plugin.Kimi.mini.multiRing": "Usage Multi-Ring",
+  "plugin.Kimi.mini.groupBars": "Usage Group Bars",
+    "plugin.Kimi.mini.progressBars": "Usage Multi Progress Bars",
   "plugin.Kimi.mini.text": "Usage Text",
   "plugin.Kimi.mini.line": "Credit Trend Line",
 

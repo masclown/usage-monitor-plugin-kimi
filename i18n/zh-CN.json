@@ -14,7 +14,9 @@
   "plugin.Kimi.chart.creditTrend": "额度趋势",
   "plugin.Kimi.chart.requestStatusCount": "请求状态分布",
   "plugin.Kimi.chart.todayHeatmap": "今日用量热力图",
-  "plugin.Kimi.chart.totalUsedTrend": "总用量趋势",
+  "plugin.Kimi.chart.creditHistogramByHour": "积分按小时分布",
+  "plugin.Kimi.chart.creditHistogramByWeekday": "积分按星期分布",
+  "plugin.Kimi.chart.creditValueDistribution": "单笔积分分布",
   "plugin.Kimi.chart.fiveHourUsedTrend": "5h用量趋势",
   "plugin.Kimi.chart.weeklyUsedTrend": "周用量趋势",
 
@@ -38,6 +40,8 @@
 
   "plugin.Kimi.mini.ring": "用量圆环",
   "plugin.Kimi.mini.multiRing": "用量多圆环",
+  "plugin.Kimi.mini.groupBars": "用量分组柱状图",
+    "plugin.Kimi.mini.progressBars": "用量多进度条",
   "plugin.Kimi.mini.text": "用量文本",
   "plugin.Kimi.mini.line": "额度趋势线",
 
